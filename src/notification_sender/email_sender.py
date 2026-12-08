@@ -46,7 +46,50 @@ SMTP_CONFIGS = {
     "aliyun.com": {"server": "smtp.aliyun.com", "port": 465, "ssl": True},
     # 139邮箱
     "139.com": {"server": "smtp.139.com", "port": 465, "ssl": True},
+    # Naver
+    "naver.com": {"server": "smtp.naver.com", "port": 465, "ssl": True},
 }
+
+
+def _default_subject(viewmodel: Optional[Any], date_str: str) -> str:
+    """Build the default subject in the report's language."""
+    lang = str(getattr(viewmodel, "report_language", "") or "").strip().lower()
+    is_market_only = viewmodel is not None and not hasattr(viewmodel, "stocks")
+    if lang == "ko":
+        return f"📊 시장 리뷰 - {date_str}" if is_market_only else f"📈 주식 분석 리포트 - {date_str}"
+    if lang == "en":
+        return f"📊 Market Review - {date_str}" if is_market_only else f"📈 Stock Analysis Report - {date_str}"
+    return f"📈 股票智能分析报告 - {date_str}"
+
+
+# Webmail clients that drop the <style> block, collapsing the class-based layout.
+STYLE_STRIPPING_DOMAINS = frozenset({"naver.com", "daum.net", "hanmail.net", "kakao.com"})
+
+
+def _needs_inline_css(receivers: Optional[List[str]]) -> bool:
+    for addr in receivers or ():
+        if str(addr).rsplit("@", 1)[-1].strip().lower() in STYLE_STRIPPING_DOMAINS:
+            return True
+    return False
+
+
+def _inline_css(html: str) -> str:
+    """Copy <style> rules onto each element's style attribute.
+
+    Only used for clients that strip <style>; inlining roughly doubles the HTML
+    size, so Gmail-bound mail keeps the compact version (Gmail clips at 102KB).
+    The <style> block is kept so @media rules still apply where supported.
+    """
+    try:
+        import css_inline
+    except ImportError:
+        logger.warning("css-inline not installed; sending email HTML without CSS inlining")
+        return html
+    try:
+        return css_inline.CSSInliner(keep_style_tags=True).inline(html)
+    except Exception as exc:
+        logger.warning("CSS inlining failed, sending original HTML: %s", exc)
+        return html
 
 
 class EmailSender:
@@ -166,7 +209,7 @@ class EmailSender:
             # 生成主题
             if subject is None:
                 date_str = datetime.now().strftime('%Y-%m-%d')
-                subject = f"📈 股票智能分析报告 - {date_str}"
+                subject = _default_subject(viewmodel, date_str)
 
             sanitized_content = strip_hidden_markdown_metadata(content or "").strip()
             if not sanitized_content and viewmodel is not None:
@@ -180,6 +223,8 @@ class EmailSender:
                 html_content = render_email_card_html(viewmodel)
             if not html_content:
                 html_content = markdown_to_html_document(sanitized_content)
+            if _needs_inline_css(receivers):
+                html_content = _inline_css(html_content)
             
             # 构建邮件
             msg = MIMEMultipart('alternative')
